@@ -40,36 +40,104 @@ class EvolutionApiService
      */
     public function createInstance(string $baseUrl, string $apikey, string $instanceName): Response
     {
-        $payload = [
-            'instanceName' => $instanceName,
-            'integration' => 'WHATSAPP-BAILEYS',
-            'qrcode' => true,
-            'webhook' => [
-                'url' => rtrim(config('app.url'), '/') . '/api/webhook/' . $instanceName,
-                'byEvents' => true,
-                'events' => [
-                    'connection.update',
-                    'qr',
-                    'messages.upsert',
-                    'message.update'
-                ]
-            ]
-        ];
+        $endpoint = "{$baseUrl}/instance/create";
+        $payload = $this->createInstancePayload($instanceName, true);
 
         $response = $this->client
             ->withHeaders([
                 'apikey' => $apikey,
                 'Content-Type' => 'application/json',
             ])
-            ->post("{$baseUrl}/instance/create", $payload);
+            ->post($endpoint, $payload);
 
-        Log::info('Evolution createInstance diagnostic', array_merge([
-            'baseUrl' => $baseUrl,
+        $this->logEvolutionAttempt('Evolution createInstance diagnostic', $endpoint, $instanceName, $response, $apikey);
+
+        if ($response->status() !== 400) {
+            return $response;
+        }
+
+        Log::warning('Evolution createInstance webhook payload rejected, retrying minimal payload', [
+            'endpoint' => $endpoint,
             'instanceName' => $instanceName,
             'status' => $response->status(),
-        ], $this->apiKeyDiagnostics($apikey)));
+            'message' => $this->sanitizedResponseMessage($response),
+        ]);
 
-        return $response;
+        $fallbackResponse = $this->client
+            ->withHeaders([
+                'apikey' => $apikey,
+                'Content-Type' => 'application/json',
+            ])
+            ->post($endpoint, $this->createInstancePayload($instanceName, false));
+
+        $this->logEvolutionAttempt('Evolution createInstance fallback diagnostic', $endpoint, $instanceName, $fallbackResponse, $apikey);
+
+        return $fallbackResponse;
+    }
+
+    public function createInstancePayload(string $instanceName, bool $withWebhook = true): array
+    {
+        $payload = [
+            'instanceName' => $instanceName,
+            'integration' => 'WHATSAPP-BAILEYS',
+            'qrcode' => true,
+        ];
+
+        if ($withWebhook) {
+            $payload['webhook'] = [
+                'url' => $this->webhookUrl($instanceName),
+                'byEvents' => true,
+                'events' => [
+                    'connection.update',
+                    'qr',
+                    'messages.upsert',
+                    'message.update',
+                ],
+            ];
+        }
+
+        return $payload;
+    }
+
+    private function webhookUrl(string $instanceName): string
+    {
+        $appUrl = rtrim((string) config('app.url'), '/');
+        $parts = parse_url($appUrl);
+
+        if (($parts['host'] ?? null) === '127.0.0.1' || ($parts['host'] ?? null) === 'localhost') {
+            $scheme = $parts['scheme'] ?? 'http';
+            $port = isset($parts['port']) ? ':' . $parts['port'] : '';
+
+            return "{$scheme}://host.docker.internal{$port}/api/webhook/{$instanceName}";
+        }
+
+        return "{$appUrl}/api/webhook/{$instanceName}";
+    }
+
+    private function logEvolutionAttempt(string $event, string $endpoint, string $instanceName, Response $response, string $apikey): void
+    {
+        Log::info($event, array_merge([
+            'endpoint' => $endpoint,
+            'instanceName' => $instanceName,
+            'status' => $response->status(),
+            'message' => $response->successful() ? null : $this->sanitizedResponseMessage($response),
+        ], $this->apiKeyDiagnostics($apikey)));
+    }
+
+    public function sanitizedResponseMessage(Response $response): string
+    {
+        $data = $response->json();
+        $message = is_array($data) ? ($data['response']['message'] ?? $data['message'] ?? $data['error'] ?? null) : null;
+
+        if (is_array($message)) {
+            $message = implode('; ', array_map('strval', $message));
+        }
+
+        if (is_string($message) && $message !== '') {
+            return $message;
+        }
+
+        return 'HTTP status ' . $response->status();
     }
 
     /**
@@ -77,11 +145,91 @@ class EvolutionApiService
      */
     public function deleteInstance(string $baseUrl, string $apikey, string $instanceName): Response
     {
-        return $this->client
+        $endpoint = "{$baseUrl}/instance/delete/{$instanceName}";
+        $response = $this->client
             ->withHeaders([
                 'apikey' => $apikey,
             ])
-            ->delete("{$baseUrl}/instance/delete/{$instanceName}");
+            ->delete($endpoint);
+
+        $this->logEvolutionAttempt('Evolution deleteInstance diagnostic', $endpoint, $instanceName, $response, $apikey);
+
+        return $response;
+    }
+
+    public function recreateInstance(string $baseUrl, string $apikey, string $instanceName): array
+    {
+        $deleteResponse = $this->deleteInstance($baseUrl, $apikey, $instanceName);
+
+        if (!$deleteResponse->successful() && $deleteResponse->status() !== 404) {
+            return [
+                'status' => 'delete_failed',
+                'message' => $this->sanitizedResponseMessage($deleteResponse),
+                'deleteResponse' => $deleteResponse,
+                'createResponse' => null,
+                'qrResponse' => null,
+                'qr' => ['qrCode' => null, 'pairingCode' => null],
+            ];
+        }
+
+        $createResponse = $this->createInstance($baseUrl, $apikey, $instanceName);
+
+        if (!$createResponse->successful()) {
+            return [
+                'status' => 'create_failed',
+                'message' => $this->sanitizedResponseMessage($createResponse),
+                'deleteResponse' => $deleteResponse,
+                'createResponse' => $createResponse,
+                'qrResponse' => null,
+                'qr' => ['qrCode' => null, 'pairingCode' => null],
+            ];
+        }
+
+        $qrResponse = $this->getQRCode($baseUrl, $apikey, $instanceName);
+
+        if (!$qrResponse) {
+            return [
+                'status' => 'connect_failed',
+                'message' => 'No response from Evolution API while requesting QR.',
+                'deleteResponse' => $deleteResponse,
+                'createResponse' => $createResponse,
+                'qrResponse' => null,
+                'qr' => ['qrCode' => null, 'pairingCode' => null],
+            ];
+        }
+
+        if (!$qrResponse->successful()) {
+            return [
+                'status' => 'connect_failed',
+                'message' => $this->sanitizedResponseMessage($qrResponse),
+                'deleteResponse' => $deleteResponse,
+                'createResponse' => $createResponse,
+                'qrResponse' => $qrResponse,
+                'qr' => ['qrCode' => null, 'pairingCode' => null],
+            ];
+        }
+
+        $qr = $this->parseQrResponse(is_array($qrResponse->json()) ? $qrResponse->json() : []);
+
+        if (!$qr['qrCode'] && !$qr['pairingCode']) {
+            return [
+                'status' => 'qr_empty',
+                'message' => 'Evolution creó la instancia, pero no entregó QR. Intenta reiniciar o recrear nuevamente.',
+                'deleteResponse' => $deleteResponse,
+                'createResponse' => $createResponse,
+                'qrResponse' => $qrResponse,
+                'qr' => $qr,
+            ];
+        }
+
+        return [
+            'status' => 'success',
+            'message' => 'Instance recreated and QR generated.',
+            'deleteResponse' => $deleteResponse,
+            'createResponse' => $createResponse,
+            'qrResponse' => $qrResponse,
+            'qr' => $qr,
+        ];
     }
 
     /**
