@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use chillerlan\QRCode\QRCode;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
@@ -18,6 +19,22 @@ class EvolutionApiService
         $this->client = Http::acceptJson();
     }
 
+    public function globalApiKey(): string
+    {
+        return (string) env('EVOLUTION_API_KEY', '');
+    }
+
+    private function apiKeyDiagnostics(string $apikey): array
+    {
+        $length = strlen($apikey);
+
+        return [
+            'api_key_length' => $length,
+            'api_key_first_3' => substr($apikey, 0, min(3, $length)),
+            'api_key_last_3' => $length >= 3 ? substr($apikey, -3) : $apikey,
+        ];
+    }
+
     /**
      * Create a new WhatsApp instance in Evolution API
      */
@@ -29,7 +46,7 @@ class EvolutionApiService
             'qrcode' => true,
             'webhook' => [
                 'url' => rtrim(config('app.url'), '/') . '/api/webhook/' . $instanceName,
-                'webhook_by_events' => true,
+                'byEvents' => true,
                 'events' => [
                     'connection.update',
                     'qr',
@@ -39,12 +56,20 @@ class EvolutionApiService
             ]
         ];
 
-        return $this->client
+        $response = $this->client
             ->withHeaders([
                 'apikey' => $apikey,
                 'Content-Type' => 'application/json',
             ])
             ->post("{$baseUrl}/instance/create", $payload);
+
+        Log::info('Evolution createInstance diagnostic', array_merge([
+            'baseUrl' => $baseUrl,
+            'instanceName' => $instanceName,
+            'status' => $response->status(),
+        ], $this->apiKeyDiagnostics($apikey)));
+
+        return $response;
     }
 
     /**
@@ -64,11 +89,75 @@ class EvolutionApiService
      */
     public function getConnectionState(string $baseUrl, string $apikey, string $instanceName): Response
     {
-        return $this->client
+        $response = $this->client
             ->withHeaders([
                 'apikey' => $apikey,
             ])
             ->get("{$baseUrl}/instance/connectionState/{$instanceName}");
+
+        Log::info('Evolution getConnectionState diagnostic', array_merge([
+            'baseUrl' => $baseUrl,
+            'instanceName' => $instanceName,
+            'status' => $response->status(),
+        ], $this->apiKeyDiagnostics($apikey)));
+
+        return $response;
+    }
+
+    public function instanceExists(string $baseUrl, string $apikey, string $instanceName): bool
+    {
+        try {
+            $response = $this->getConnectionState($baseUrl, $apikey, $instanceName);
+
+            return $response->successful();
+        } catch (\Throwable $e) {
+            Log::warning('Could not verify Evolution instance existence', [
+                'instance' => $instanceName,
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+    }
+
+    public function ensureInstanceExists(string $baseUrl, string $apikey, string $instanceName): ?Response
+    {
+        try {
+            $stateResponse = $this->getConnectionState($baseUrl, $apikey, $instanceName);
+
+            if ($stateResponse->successful()) {
+                return $stateResponse;
+            }
+
+            if ($stateResponse->status() !== 404) {
+                Log::warning('Evolution instance existence check failed', [
+                    'instance' => $instanceName,
+                    'status' => $stateResponse->status(),
+                ]);
+
+                return $stateResponse;
+            }
+
+            Log::info('Evolution instance missing, recreating before QR request', [
+                'instance' => $instanceName,
+            ]);
+
+            $createResponse = $this->createInstance($baseUrl, $apikey, $instanceName);
+
+            Log::info('Evolution instance recreation attempted', [
+                'instance' => $instanceName,
+                'status' => $createResponse->status(),
+            ]);
+
+            return $createResponse;
+        } catch (\Throwable $e) {
+            Log::error('Could not ensure Evolution instance exists', [
+                'instance' => $instanceName,
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
     }
 
     /**
@@ -202,9 +291,10 @@ class EvolutionApiService
                 ->get("{$baseUrl}/instance/connect/{$instanceName}");
 
             Log::info('QR Response', [
-                'instance' => $instanceName,
+                'baseUrl' => $baseUrl,
+                'instanceName' => $instanceName,
                 'status' => $response->status(),
-                'body' => $response->json()
+                ...$this->apiKeyDiagnostics($apikey),
             ]);
 
             return $response;
@@ -215,6 +305,51 @@ class EvolutionApiService
             ]);
             return null;
         }
+    }
+
+    public function getQRCodeEnsuringInstance(string $baseUrl, string $apikey, string $instanceName): ?Response
+    {
+        $ensureResponse = $this->ensureInstanceExists($baseUrl, $apikey, $instanceName);
+
+        if (!$ensureResponse || (!$ensureResponse->successful() && $ensureResponse->status() !== 409)) {
+            return $ensureResponse;
+        }
+
+        return $this->getQRCode($baseUrl, $apikey, $instanceName);
+    }
+
+    /**
+     * Normalize Evolution API v2 QR responses into an image src usable by Filament.
+     *
+     * @return array{qrCode: string|null, pairingCode: string|null}
+     */
+    public function parseQrResponse(array $data): array
+    {
+        $pairingCode = $data['pairingCode'] ?? null;
+        $image = $data['qrcode'] ?? $data['base64'] ?? null;
+
+        if (is_string($image) && $image !== '') {
+            return [
+                'qrCode' => $this->normalizeQrImageSource($image),
+                'pairingCode' => is_string($pairingCode) ? $pairingCode : null,
+            ];
+        }
+
+        $code = $data['code'] ?? null;
+
+        return [
+            'qrCode' => is_string($code) && $code !== '' ? (new QRCode)->render($code) : null,
+            'pairingCode' => is_string($pairingCode) ? $pairingCode : null,
+        ];
+    }
+
+    private function normalizeQrImageSource(string $value): string
+    {
+        if (str_starts_with($value, 'data:image/') || str_starts_with($value, 'http://') || str_starts_with($value, 'https://')) {
+            return $value;
+        }
+
+        return 'data:image/png;base64,' . $value;
     }
 
     /**
@@ -234,11 +369,19 @@ class EvolutionApiService
      */
     public function restartInstance(string $baseUrl, string $apikey, string $instanceName): Response
     {
-        return $this->client
+        $response = $this->client
             ->withHeaders([
                 'apikey' => $apikey,
             ])
-            ->put("{$baseUrl}/instance/restart/{$instanceName}");
+            ->post("{$baseUrl}/instance/restart/{$instanceName}");
+
+        Log::info('Evolution restartInstance diagnostic', array_merge([
+            'baseUrl' => $baseUrl,
+            'instanceName' => $instanceName,
+            'status' => $response->status(),
+        ], $this->apiKeyDiagnostics($apikey)));
+
+        return $response;
     }
 
     /**
@@ -275,7 +418,6 @@ class EvolutionApiService
         Log::error('Evolution API Error', [
             'context' => $context,
             'status' => $response->status(),
-            'body' => $response->body(),
         ]);
     }
     /**
@@ -286,15 +428,14 @@ class EvolutionApiService
         try {
             $response = $this->client
                 ->withHeaders(['apikey' => $apikey])
-                ->post("{$baseUrl}/instance/connect/{$instanceName}", [
-                    'phoneNumber' => $phoneNumber,   // Ej: 59171234567
+                ->get("{$baseUrl}/instance/connect/{$instanceName}", [
+                    'number' => $phoneNumber,
                 ]);
 
             Log::info('Pairing Code Response', [
                 'instance' => $instanceName,
                 'phone' => $phoneNumber,
                 'status' => $response->status(),
-                'body' => $response->json()
             ]);
 
             if ($response->successful()) {

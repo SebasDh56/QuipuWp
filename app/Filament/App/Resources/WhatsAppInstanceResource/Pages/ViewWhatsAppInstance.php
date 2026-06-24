@@ -12,6 +12,7 @@ use Filament\Actions\Action;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ViewRecord;
+use Illuminate\Support\Facades\Log;
 
 
 class ViewWhatsAppInstance extends ViewRecord
@@ -31,9 +32,9 @@ class ViewWhatsAppInstance extends ViewRecord
                     try {
                         $service = app(EvolutionApiService::class);
 
-                        $response = $service->getQRCode(
+                        $response = $service->getQRCodeEnsuringInstance(
                             $this->record->evolution_api_url,
-                            $this->record->apikey,
+                            $service->globalApiKey(),
                             $this->record->instance_name
                         );
 
@@ -46,10 +47,11 @@ class ViewWhatsAppInstance extends ViewRecord
 
                         if ($response->successful()) {
                             $data = $response->json();
-                            $qrCode = $data['qrcode'] ?? $data['base64'] ?? $data['code'] ?? null;
-                            $pairingCode = $data['pairingCode'] ?? null;
+                            $qr = $service->parseQrResponse(is_array($data) ? $data : []);
+                            $qrCode = $qr['qrCode'];
+                            $pairingCode = $qr['pairingCode'];
 
-                            if ($qrCode) {
+                            if ($qrCode || $pairingCode) {
                                 return view('filament.whatsapp-qr', [
                                     'qrCode' => $qrCode,
                                     'pairingCode' => $pairingCode,
@@ -57,12 +59,14 @@ class ViewWhatsAppInstance extends ViewRecord
                                 ]);
                             } else {
                                 return view('filament.error-message', [
-                                    'message' => 'La instancia está conectando pero aún no generó el QR. Intenta de nuevo en unos segundos.',
+                                    'message' => 'Evolution respondió correctamente, pero no entregó un QR. Reinicia o elimina y recrea la instancia.',
                                 ]);
                             }
                         } else {
                             return view('filament.error-message', [
-                                'message' => 'Error del servidor: ' . $response->status() . ' - ' . $response->body(),
+                                'message' => $response->status() === 404
+                                    ? 'La instancia no existe en Evolution y no pudo recrearse automaticamente. Usa la accion Regenerar QR o verifica que Evolution API este disponible.'
+                                    : 'Evolution API no pudo generar el QR. Estado HTTP: ' . $response->status() . '. Intenta regenerar la instancia.',
                             ]);
                         }
                     } catch (\Exception $e) {
@@ -88,23 +92,35 @@ class ViewWhatsAppInstance extends ViewRecord
                 ->action(function () {
                     try {
                         $service = app(EvolutionApiService::class);
-                        $response = $service->restartInstance(
-                            $this->record->evolution_api_url,
-                            $this->record->apikey,
-                            $this->record->instance_name
-                        );
+                            $response = $service->restartInstance(
+                                $this->record->evolution_api_url,
+                                $service->globalApiKey(),
+                                $this->record->instance_name
+                            );
 
-                        if ($response->successful()) {
+                        $connectResponse = $response->successful()
+                            ? $service->getQRCode(
+                                $this->record->evolution_api_url,
+                                $service->globalApiKey(),
+                                $this->record->instance_name
+                            )
+                            : null;
+
+                        $qr = $connectResponse?->successful()
+                            ? $service->parseQrResponse(is_array($connectResponse->json()) ? $connectResponse->json() : [])
+                            : ['qrCode' => null, 'pairingCode' => null];
+
+                        if ($response->successful() && ($qr['qrCode'] || $qr['pairingCode'])) {
                             Notification::make()
                                 ->title('QR regenerado')
                                 ->success()
-                                ->body('El código QR se ha regenerado correctamente')
+                                ->body('La instancia se reinició correctamente. Vuelve a abrir Mostrar QR.')
                                 ->send();
                         } else {
                             Notification::make()
                                 ->title('Error al regenerar QR')
                                 ->danger()
-                                ->body('No se pudo regenerar el código QR')
+                                ->body('Evolution no entregó un QR. Reinicia o elimina y recrea la instancia.')
                                 ->send();
                         }
                     } catch (\Exception $e) {
@@ -132,7 +148,7 @@ class ViewWhatsAppInstance extends ViewRecord
                 ->action(function (array $data, $record, EvolutionApiService $service) {
                     $pairingCode = $service->getPairingCode(
                         $record->evolution_api_url,
-                        $record->apikey,
+                        $service->globalApiKey(),
                         $record->instance_name,
                         $data['phone']
                     );
@@ -189,7 +205,7 @@ class ViewWhatsAppInstance extends ViewRecord
                         $service = app(EvolutionApiService::class);
                         $response = $service->sendTextMessage(
                             $this->record->evolution_api_url,
-                            $this->record->apikey,
+                            $service->globalApiKey(),
                             $this->record->instance_name,
                             $data['number'],
                             $data['message']
@@ -227,9 +243,26 @@ class ViewWhatsAppInstance extends ViewRecord
                 ->action(function () {
                     try {
                         $service = app(EvolutionApiService::class);
+
+                        $ensureResponse = $service->ensureInstanceExists(
+                            $this->record->evolution_api_url,
+                            $service->globalApiKey(),
+                            $this->record->instance_name
+                        );
+
+                        if (!$ensureResponse || (!$ensureResponse->successful() && $ensureResponse->status() !== 409)) {
+                            Notification::make()
+                                ->title('No se pudo recrear la instancia')
+                                ->danger()
+                                ->body('Evolution API no encontro la instancia y no fue posible recrearla automaticamente.')
+                                ->send();
+
+                            return;
+                        }
+
                         $response = $service->restartInstance(
                             $this->record->evolution_api_url,
-                            $this->record->apikey,
+                            $service->globalApiKey(),
                             $this->record->instance_name
                         );
 
@@ -269,7 +302,7 @@ class ViewWhatsAppInstance extends ViewRecord
                         $service = app(EvolutionApiService::class);
                         $response = $service->disconnectInstance(
                             $this->record->evolution_api_url,
-                            $this->record->apikey,
+                            $service->globalApiKey(),
                             $this->record->instance_name
                         );
 

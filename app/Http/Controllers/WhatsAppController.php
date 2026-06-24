@@ -275,9 +275,9 @@ class WhatsAppController extends Controller
             return response()->json(['error' => 'Instance not found'], 404);
         }
 
-        $evolutionResponse = $this->evolutionApiService->getQRCode(
+        $evolutionResponse = $this->evolutionApiService->getQRCodeEnsuringInstance(
             $instance->evolution_api_url,
-            $instance->apikey,
+            $this->evolutionApiService->globalApiKey(),
             $instance->instance_name
         );
 
@@ -292,7 +292,9 @@ class WhatsAppController extends Controller
             $this->evolutionApiService->logError($evolutionResponse, 'get_qr_code');
             return response()->json([
                 'error' => 'Failed to get QR code',
-                'details' => $evolutionResponse->json(),
+                'details' => $evolutionResponse->status() === 404
+                    ? 'The local record exists, but the Evolution instance is missing and could not be recreated.'
+                    : 'Evolution API returned HTTP status ' . $evolutionResponse->status() . '.',
             ], 500);
         }
 

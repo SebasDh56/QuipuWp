@@ -56,6 +56,7 @@ class CreateWhatsAppInstance extends CreateRecord
     try {
 
         $evolutionService = app(EvolutionApiService::class);
+        $globalApikey = $evolutionService->globalApiKey();
 
         Log::info('Creando instancia en Evolution', [
             'instance_name' => $data['instance_name'],
@@ -74,8 +75,7 @@ class CreateWhatsAppInstance extends CreateRecord
 
             Log::error('Error al crear instancia en Evolution API', [
                 'status' => $response->status(),
-                'body' => $response->body(),
-                'json' => $responseData,
+                'instance_name' => $data['instance_name'],
             ]);
 
             $errorMessage = "Error al crear instancia (Status {$response->status()})";
@@ -108,8 +108,9 @@ class CreateWhatsAppInstance extends CreateRecord
 
         $evolutionResponse = $response->json();
 
-        Log::info('Respuesta Evolution API', [
-            'response' => $evolutionResponse
+        Log::info('Instancia creada en Evolution API', [
+            'instance_name' => $data['instance_name'],
+            'status' => $response->status(),
         ]);
 
     } catch (ConnectionException $e) {
@@ -147,7 +148,7 @@ class CreateWhatsAppInstance extends CreateRecord
             Log::warning(
                 'Evolution API no devolvió token de instancia',
                 [
-                    'response' => $evolutionResponse
+                    'instance_name' => $data['instance_name'],
                 ]
             );
 
