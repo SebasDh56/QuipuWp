@@ -1,0 +1,76 @@
+services:
+  evolution-api:
+    image: atendai/evolution-api:v2.2.3
+    container_name: evolution-api
+    restart: always
+    ports:
+      - "8080:8080"
+
+    environment:
+      SERVER_TYPE: http
+      SERVER_PORT: 8080
+      SERVER_URL: http://host.docker.internal:8080
+
+      AUTHENTICATION_API_KEY: WpQuipux173010
+
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://postgres:postgres@postgres:5432/evolution_db?schema=evolution_api
+      DATABASE_CONNECTION_CLIENT_NAME: evolution_exchange
+
+      # === REDIS (Configuración correcta para esta imagen) ===
+      CACHE_REDIS_ENABLED: true
+      CACHE_REDIS_URI: redis://redis:6379
+      CACHE_REDIS_PREFIX_KEY: evolution
+
+      # Mejoras de conexión
+      BAILEYS_CONNECTION_TIMEOUT: 60000
+      BAILEYS_DEFAULT_TIMEOUT: 60000
+
+      # Almacenamiento local como respaldo
+      LOCAL_STORE_ENABLED: true
+
+      QRCODE_LIMIT: 30
+      QRCODE_COLOR: "#198754"
+
+      CONFIG_SESSION_PHONE_CLIENT: Quipu
+      CONFIG_SESSION_PHONE_NAME: Chrome
+
+      LOG_LEVEL: INFO,LOG,WARN,ERROR
+      LOG_BAILEYS: debug
+
+      TELEMETRY_ENABLED: false
+
+    depends_on:
+      - postgres
+      - redis
+
+    volumes:
+      - evolution_instances:/evolution/instances
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: postgres
+    restart: always
+
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: evolution_db
+
+    ports:
+      - "5432:5432"
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    restart: always
+
+    ports:
+      - "6379:6379"
+
+volumes:
+  evolution_instances:
+  postgres_data:
