@@ -13,6 +13,7 @@ use Filament\Resources\Resource;
 use Filament\Tables;
 use Filament\Tables\Table;
 use Filament\Tables\Columns\TextColumn;
+use Illuminate\Database\Eloquent\Builder;
 
 class MessageResource extends Resource
 {
@@ -25,6 +26,29 @@ class MessageResource extends Resource
     protected static ?string $modelLabel = 'Mensaje';
 
     protected static ?string $pluralModelLabel = 'Historial de Mensajes';
+
+    public static function getEloquentQuery(): Builder
+    {
+        $query = parent::getEloquentQuery();
+        $user = auth()->user();
+
+        if ($user?->isAdmin()) {
+            return $query;
+        }
+
+        if ($user?->tenant_id) {
+            return $query->where('tenant_id', $user->tenant_id);
+        }
+
+        return $query->whereRaw('1 = 0');
+    }
+
+    public static function canViewAny(): bool
+    {
+        $user = auth()->user();
+
+        return $user?->isAdmin() === true || filled($user?->tenant_id);
+    }
 
     public static function form(Schema $schema): Schema
     {

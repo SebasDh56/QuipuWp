@@ -16,6 +16,7 @@ use Filament\Resources\Resource;
 use Filament\Tables;
 use Filament\Tables\Table;
 use Filament\Tables\Columns\TextColumn;
+use Illuminate\Database\Eloquent\Model;
 
 class TenantResource extends Resource
 {
@@ -28,6 +29,31 @@ class TenantResource extends Resource
     protected static ?string $modelLabel = 'Tenant';
 
     protected static ?string $pluralModelLabel = 'Tenants';
+
+    public static function shouldRegisterNavigation(): bool
+    {
+        return auth()->user()?->isAdmin() === true;
+    }
+
+    public static function canViewAny(): bool
+    {
+        return auth()->user()?->isAdmin() === true;
+    }
+
+    public static function canCreate(): bool
+    {
+        return auth()->user()?->isAdmin() === true;
+    }
+
+    public static function canEdit(Model $record): bool
+    {
+        return auth()->user()?->isAdmin() === true;
+    }
+
+    public static function canDelete(Model $record): bool
+    {
+        return auth()->user()?->isAdmin() === true;
+    }
 
     public static function form(Schema $schema): Schema
     {

@@ -8,6 +8,7 @@ use App\Enums\WhatsAppInstanceStatus;
 use App\Models\WhatsAppInstance;
 use Filament\Widgets\StatsOverviewWidget as BaseWidget;
 use Filament\Widgets\StatsOverviewWidget\Stat;
+use Illuminate\Database\Eloquent\Builder;
 
 class WhatsAppInstanceStatsWidget extends BaseWidget
 {
@@ -15,11 +16,11 @@ class WhatsAppInstanceStatsWidget extends BaseWidget
 
     protected function getStats(): array
     {
-        $total = WhatsAppInstance::count();
-        $active = WhatsAppInstance::where('status', WhatsAppInstanceStatus::Active)->count();
-        $connecting = WhatsAppInstance::where('status', WhatsAppInstanceStatus::Connecting)->count();
-        $disconnected = WhatsAppInstance::where('status', WhatsAppInstanceStatus::Disconnected)->count();
-        $error = WhatsAppInstance::where('status', WhatsAppInstanceStatus::Error)->count();
+        $total = $this->instancesQuery()->count();
+        $active = $this->instancesQuery()->where('status', WhatsAppInstanceStatus::Active)->count();
+        $connecting = $this->instancesQuery()->where('status', WhatsAppInstanceStatus::Connecting)->count();
+        $disconnected = $this->instancesQuery()->where('status', WhatsAppInstanceStatus::Disconnected)->count();
+        $error = $this->instancesQuery()->where('status', WhatsAppInstanceStatus::Error)->count();
 
         return [
             Stat::make('Total Instancias', $total)
@@ -47,5 +48,21 @@ class WhatsAppInstanceStatsWidget extends BaseWidget
                 ->descriptionIcon('heroicon-o-exclamation-triangle')
                 ->color('danger'),
         ];
+    }
+
+    private function instancesQuery(): Builder
+    {
+        $query = WhatsAppInstance::query();
+        $user = auth()->user();
+
+        if ($user?->isAdmin()) {
+            return $query;
+        }
+
+        if ($user?->tenant_id) {
+            return $query->where('tenant_id', $user->tenant_id);
+        }
+
+        return $query->whereRaw('1 = 0');
     }
 }

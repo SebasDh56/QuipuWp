@@ -63,6 +63,7 @@ class AppPanelProvider extends PanelProvider
             ])
             ->authMiddleware([
                 Authenticate::class,
+                InitializeTenantFromUser::class,
             ])
             ->colors([
                 'primary' => Color::Amber,

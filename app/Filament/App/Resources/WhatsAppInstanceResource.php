@@ -22,6 +22,8 @@ use Illuminate\Support\Facades\Log;
 use Filament\Actions\EditAction;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\DeleteBulkAction;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 
 class WhatsAppInstanceResource extends Resource
 {
@@ -34,6 +36,50 @@ class WhatsAppInstanceResource extends Resource
     protected static ?string $modelLabel = 'Instancia de WhatsApp';
 
     protected static ?string $pluralModelLabel = 'Instancias de WhatsApp';
+
+    public static function getEloquentQuery(): Builder
+    {
+        $query = parent::getEloquentQuery();
+        $user = auth()->user();
+
+        if ($user?->isAdmin()) {
+            return $query;
+        }
+
+        if ($user?->tenant_id) {
+            return $query->where('tenant_id', $user->tenant_id);
+        }
+
+        return $query->whereRaw('1 = 0');
+    }
+
+    public static function canViewAny(): bool
+    {
+        $user = auth()->user();
+
+        return $user?->isAdmin() === true || filled($user?->tenant_id);
+    }
+
+    public static function canCreate(): bool
+    {
+        $user = auth()->user();
+
+        return $user?->isAdmin() === true || filled($user?->tenant_id);
+    }
+
+    public static function canEdit(Model $record): bool
+    {
+        $user = auth()->user();
+
+        return $user?->isAdmin() === true || $record->tenant_id === $user?->tenant_id;
+    }
+
+    public static function canDelete(Model $record): bool
+    {
+        $user = auth()->user();
+
+        return $user?->isAdmin() === true || $record->tenant_id === $user?->tenant_id;
+    }
 
     public static function form(Schema $schema): Schema
     {
